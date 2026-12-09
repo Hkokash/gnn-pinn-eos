@@ -46,6 +46,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "05-manuscript" / "figures"
 
@@ -55,7 +56,12 @@ COLOR_VAPOR = "#eda100"
 
 def main() -> int:
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dataset = ExperimentalVLEDataset()
+    # DATA-LEAKAGE FIX (peer_review_report.md 2.1): evaluate only on the
+    # fixed, held-out test split - see held_out_split.py. The split is
+    # isotherm-aware specifically so this figure's featured isotherm
+    # (R152a+n-butane @ 313.2K, the densest single isotherm) survives
+    # intact (all 27 points) in the test partition.
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
 
     target_fluid_1, target_fluid_2, target_T = "R152a", "n-butane", 313.2
     mask = (~dataset.is_pure) & (dataset.fluid_1 == target_fluid_1) & (dataset.fluid_2 == target_fluid_2) \

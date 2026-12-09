@@ -68,8 +68,12 @@ def parse_stage2(path: Path) -> tuple[list[int], list[float], list[float]]:
 
 
 def main() -> int:
+    # Stage 1 unchanged by the 2026-07-27 held-out-split fix (Stage 1
+    # never touches real experimental data) - still reads the same log.
+    # Stage 2 was retrained under the corrected split (held_out_split.py),
+    # so this reads the new log instead of the pre-fix v3fix one.
     s1_epochs, s1_train, s1_val = parse_stage1(RESULTS_DIR / "stage1_production_v3fix.log")
-    s2_epochs, s2_train, s2_val = parse_stage2(RESULTS_DIR / "stage2_production_v3fix.log")
+    s2_epochs, s2_train, s2_val = parse_stage2(RESULTS_DIR / "stage2_production_heldout.log")
 
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.8), dpi=600)
 
@@ -80,7 +84,7 @@ def main() -> int:
     ax.yaxis.set_major_locator(LogLocator(base=10, numticks=6))
     ax.yaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel("Epoch", fontsize=FONT_LABEL)
-    ax.set_ylabel("Stage 1 loss (log scale)", fontsize=FONT_LABEL)
+    ax.set_ylabel("Median batch loss, Stage 1 (log scale)", fontsize=FONT_LABEL)
     ax.tick_params(axis="both", labelsize=FONT_TICK)
     ax.grid(True, which="major", linestyle="-", linewidth=0.6, color="0.85")
     ax.set_axisbelow(True)
@@ -93,7 +97,7 @@ def main() -> int:
     ax.yaxis.set_major_locator(LogLocator(base=10, numticks=6))
     ax.yaxis.set_minor_formatter(NullFormatter())
     ax.set_xlabel("Epoch", fontsize=FONT_LABEL)
-    ax.set_ylabel("Stage 2 loss (log scale)", fontsize=FONT_LABEL)
+    ax.set_ylabel("Median batch loss, Stage 2 (log scale)", fontsize=FONT_LABEL)
     ax.tick_params(axis="both", labelsize=FONT_TICK)
     ax.grid(True, which="major", linestyle="-", linewidth=0.6, color="0.85")
     ax.set_axisbelow(True)

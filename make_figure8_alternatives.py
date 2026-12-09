@@ -21,6 +21,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "06-review" / "figure-alternatives"
 
@@ -30,7 +31,7 @@ COLOR_VAPOR = "#eda100"
 
 def load_data():
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dataset = ExperimentalVLEDataset()
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
     target_fluid_1, target_fluid_2, target_T = "R152a", "n-butane", 313.2
     mask = (~dataset.is_pure) & (dataset.fluid_1 == target_fluid_1) & (dataset.fluid_2 == target_fluid_2) \
         & (np.round(dataset.T, 1) == target_T)

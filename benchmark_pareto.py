@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import ENSEMBLE_DIR, EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
 from flash_proxy import DirectVolumeProxy, solve_volume_nstep  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 from losses import masked_isofugacity_loss  # noqa: E402
 from pr_baseline import KijANN, pr_ln_phi, solve_cubic_volume_roots_classical  # noqa: E402
 from train_stage1 import ModelBundle, MODELS_DIR  # noqa: E402
@@ -228,7 +229,9 @@ def evaluate_ensemble(ensemble: EnsembleNeuralEoS, loader: DataLoader, device: s
 
 def generate_pareto_data(checkpoint_path: str | None, device: str,
                           ensemble_dir: Path | None = ENSEMBLE_DIR) -> list[dict]:
-    dataset = ExperimentalVLEDataset()
+    # DATA-LEAKAGE FIX (peer_review_report.md 2.1): evaluate only on the
+    # fixed, held-out test split - see held_out_split.py.
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
     loader = DataLoader(dataset, batch_size=64, shuffle=False, collate_fn=collate_experimental)
 
     model = ModelBundle().to(device).eval()

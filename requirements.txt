@@ -1,0 +1,34 @@
+# proj-2026-gnn-pinn-eos - Python dependencies
+# Grouped by which Milestone first needs them (see .forge/research-brief.md)
+
+# --- Milestone 1: Peng-Robinson (pure JAX) synthetic/experimental data pipeline ---
+# NOTE: Julia/Clapeyron.jl/juliacall were REMOVED 2026-07-08 after a verified
+# PC-SAFT parameter-coverage gap forced a pivot to Peng-Robinson as the sole
+# ground-truth EoS (closed-form, pure JAX, no Julia bridge needed). See
+# .forge/decisions.log for the full rationale.
+jax>=0.10                 # closed-form PR EoS + autograd-derived P/Z/ln(phi_i)
+chemicals>=1.5            # verified Tc/Pc/omega critical-property lookups (Caleb Bell's library)
+numpy>=1.26
+scipy>=1.11              # scipy.stats.qmc.LatinHypercube for LHS sampling
+pandas>=2.1
+h5py>=3.10                # compressed, thread-safe HDF5 output for the 1.5M-point synthetic set
+requests>=2.31            # NIST WebBook / ThermoML Archive fetching
+lxml>=4.9                 # ThermoML XML parsing
+tqdm>=4.66
+CoolProp>=6.6              # cross-validation reference only (not a pipeline dependency)
+
+# --- Milestone 2-3: GNN encoder + PINN ---
+# NOTE: this machine's GPU (RTX 5060, compute capability 12.0 / Blackwell)
+# requires CUDA 12.8+ support in PyTorch - install via:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+# NOT the default PyPI wheel or cu121/cu124 (both predate Blackwell support).
+torch>=2.7
+torch-geometric>=2.5
+rdkit>=2023.9.1           # molecular graph feature extraction (node/edge features incl. stereo)
+
+# --- Milestone 4: baseline + benchmarking ---
+scikit-learn>=1.4         # k_ij-ANN baseline
+
+# --- Infrastructure / reproducibility ---
+pyyaml>=6.0
+matplotlib>=3.8

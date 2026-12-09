@@ -47,7 +47,7 @@ def classical_robustness(gnn, kij_ann: KijANN, batch: dict) -> dict:
     g1, g2 = batch["batch_g1"], batch["batch_g2"]
     h_1 = gnn(g1.x, g1.edge_index, g1.edge_attr, g1.batch)
     h_2 = gnn(g2.x, g2.edge_index, g2.edge_attr, g2.batch)
-    k_ij = kij_ann(h_1, h_2)
+    k_ij = torch.zeros(h_1.shape[0], 1, device=h_1.device)  # plain PR reference (k_ij-ANN was never trained)
 
     roots = solve_cubic_volume_roots_classical(batch["T_abs"], batch["P_abs"], batch["z"],
                                                 batch["Tc"], batch["Pc"], batch["omega"], k_ij)

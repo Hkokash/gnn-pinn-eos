@@ -62,8 +62,10 @@ from torch.utils.data import DataLoader, random_split
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dataset import SyntheticPRDataset, collate_fn  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
-from flash_proxy import DirectVolumeProxy, solve_volume_1step  # noqa: E402
+from flash_proxy import DirectVolumeProxy, solve_volume_1step, solve_volume_nstep_differentiable  # noqa: E402
+from held_out_split import load_or_build_split  # noqa: E402
 from losses import l_stability, masked_isofugacity_loss  # noqa: E402
+from real_flash_solver import bubble_point_solve_learned_differentiable, bubble_point_solve_learned_tbptt  # noqa: E402
 from train_stage1 import ModelBundle  # noqa: E402
 
 MODELS_DIR = Path(__file__).resolve().parents[2] / "03-computation" / "models"
@@ -123,6 +125,38 @@ def liquid_branch_density_loss(v_r_L1: torch.Tensor, v_r_threshold: float = 3.0,
     force a particular answer."""
     violation = torch.relu(v_r_L1 - v_r_threshold)
     return w_branch * torch.mean(violation ** 2)
+
+
+def branch_separation_loss(v_r_L1: torch.Tensor, v_r_V1: torch.Tensor, min_log_sep: float = 1.0,
+                            w_separation: float = 0.0) -> torch.Tensor:
+    """Added 2026-10-17 (FPE round-1 review response, Step 2): penalizes
+    the liquid and vapor branch volumes for being too close together in
+    log-space - the trivial same-root collapse mechanism diagnosed during
+    the review response (isofugacity_root_check.csv: ~65% of pure-fluid
+    points had v_r_L/v_r_V differing by <1e-6 relative, letting
+    isofugacity_loss below be satisfied trivially - K_i=1 regardless of
+    composition - rather than by a genuine equilibrium; the same
+    mechanism independently blocked a working bubble-point flash solver
+    from finding a consistent answer across different starting pressures,
+    see real_flash_solver.py / run_multistart_flash_on_heldout.py).
+
+    Every point in ExperimentalVLEDataset is a real, measured two-phase
+    coexistence point well below the mixture critical point (see
+    liquid_branch_density_loss's docstring for the same dataset-wide
+    fact), so the TRUE liquid and vapor molar volumes differ
+    substantially - typically more than an order of magnitude at
+    subcritical conditions. min_log_sep=1.0 natural-log units (~2.7x) is
+    a deliberately conservative floor, far below real subcritical L/V
+    density ratios, so this is not tuned to force a particular numeric
+    answer - it only fights the clearly-unphysical trivial collapse,
+    exactly the same "soft, physically-motivated regularizer" category as
+    the existing liquid_branch_density_loss/vapor_branch_density_loss,
+    not a new kind of assumption."""
+    if w_separation == 0.0:
+        return torch.zeros((), device=v_r_L1.device)
+    log_gap = (torch.log(v_r_V1.clamp(min=1e-6)) - torch.log(v_r_L1.clamp(min=1e-6))).abs()
+    violation = torch.relu(min_log_sep - log_gap)
+    return w_separation * torch.mean(violation ** 2)
 
 
 def vapor_branch_density_loss(v_r_V1: torch.Tensor, v_r_threshold: float = 3.0,
@@ -234,7 +268,11 @@ def stage2_loss(model: ModelBundle, proxy: DirectVolumeProxy, batch: dict, bg_ba
                  w_branch_vapor: float = 0.0, w_branch_vapor_proxy: float = 0.0,
                  w_order: float = 0.0, delta_v: float = 1.5,
                  ref_model: ModelBundle | None = None,
-                 ref_proxy: "DirectVolumeProxy | None" = None) -> tuple[torch.Tensor, dict]:
+                 ref_proxy: "DirectVolumeProxy | None" = None,
+                 newton_steps_train: int = 1,
+                 w_separation: float = 0.0, min_log_sep: float = 1.0,
+                 w_flash: float = 0.0, flash_n_outer: int = 5, flash_n_newton: int = 3,
+                 flash_start_log_range: float = 0.0, flash_warmup_outer: int = 0) -> tuple[torch.Tensor, dict]:
     T_r_L = batch["T_r_L"].to(device)
     T_r_V = batch["T_r_V"].to(device)
     T_c_mix_x = batch["T_c_mix_x"].to(device)
@@ -256,11 +294,79 @@ def stage2_loss(model: ModelBundle, proxy: DirectVolumeProxy, batch: dict, bg_ba
     v_r_L0, _ = proxy(T_r_L, log_P_exp, x, h_1, h_2)
     _, v_r_V0 = proxy(T_r_V, log_P_exp, y, h_1, h_2)
 
-    v_r_L1 = solve_volume_1step(model.eos, T_r_L, P_exp, x, h_1, h_2, k_12, T_c_mix_x, v_c_mix_x, v_r_L0)
-    v_r_V1 = solve_volume_1step(model.eos, T_r_V, P_exp, y, h_1, h_2, k_12, T_c_mix_y, v_c_mix_y, v_r_V0)
+    # newton_steps_train (2026-07-27, peer_review_report.md point 2.9): default
+    # 1 reproduces the original train/eval mismatch exactly; passing the same
+    # K used at evaluation (10) trains the potential against the same
+    # near-equilibrium volume it is actually scored at - see
+    # solve_volume_nstep_differentiable's docstring.
+    v_r_L1 = solve_volume_nstep_differentiable(model.eos, T_r_L, P_exp, x, h_1, h_2, k_12,
+                                                T_c_mix_x, v_c_mix_x, v_r_L0, n_steps=newton_steps_train)
+    v_r_V1 = solve_volume_nstep_differentiable(model.eos, T_r_V, P_exp, y, h_1, h_2, k_12,
+                                                T_c_mix_y, v_c_mix_y, v_r_V0, n_steps=newton_steps_train)
 
     out_L = model.eos.forward_properties(T_r_L, v_r_L1, x, h_1, h_2, k_12, T_c_mix_x, v_c_mix_x)
     out_V = model.eos.forward_properties(T_r_V, v_r_V1, y, h_1, h_2, k_12, T_c_mix_y, v_c_mix_y)
+
+    # genuine flash-consistency loss (2026-10-17, FPE round-1 review
+    # response, Step 3): everything above only ever evaluates the model
+    # AT THE EXPERIMENTAL PRESSURE (a privately-given volume) - Step 2's
+    # branch-separation regularizer fixed the trivial-root collapse this
+    # causes but, tested at full ensemble scale, made real accuracy worse
+    # (see decisions.log), because nothing taught the model WHERE the
+    # correct separated equilibrium is. This runs the actual (bounded,
+    # differentiable) bubble-point SEARCH and penalizes its own found
+    # (P, y) against the real experimental values - training the model
+    # against the same process it is evaluated with, not a proxy for it.
+    if w_flash > 0.0:
+        T_abs = T_r_L * T_c_mix_x  # reconstructs absolute T exactly (T_r_L := T/T_c_mix_x)
+        Tc1, Tc2 = batch["Tc"][:, 0:1].to(device), batch["Tc"][:, 1:2].to(device)
+        Vc1, Vc2 = batch["Vc"][:, 0:1].to(device), batch["Vc"][:, 1:2].to(device)
+        is_pure_t = x[:, 0:1] > 0.9999
+        # RANDOMIZED starting pressure (2026-10-18): every flash-loss run
+        # so far trained with P_init FIXED at P_exp every step, which only
+        # ever teaches the model to refine an already-good guess - it is
+        # never asked to recover from a bad one, which is exactly the
+        # failure mode the eval-time multi-start check exposed (median
+        # 61-62% disagreement between a warm and a cold start). Sampling
+        # P_init log-uniformly around P_exp (factor 10^u, u~Uniform(-r,r))
+        # each step directly trains the property we actually want -
+        # convergence regardless of starting point - instead of hoping a
+        # model only ever shown a warm start happens to generalize to a
+        # cold one. flash_start_log_range=0.0 (default) reproduces the
+        # original fixed-P_exp behavior exactly, so this is strictly
+        # opt-in and does not change any previously-reported run.
+        if flash_start_log_range > 0.0:
+            log_offset = (torch.rand_like(P_exp) * 2.0 - 1.0) * flash_start_log_range
+            P_init = P_exp * torch.pow(10.0, log_offset)
+        else:
+            P_init = P_exp
+        # TRUNCATED-BPTT (2026-10-18, Step 4): flash_n_outer above (5) is far
+        # short of the n_outer=60 evaluation uses, a train/eval depth
+        # mismatch that plausibly explains why Step 3 improved cross-start
+        # self-consistency without improving accuracy. flash_warmup_outer>0
+        # runs that many EXTRA outer iterations first under torch.no_grad()
+        # (same cost profile as the eval-time loop - no graph retained, so
+        # this is affordable at near-eval depth), then hands the
+        # (detached) result to the same bounded differentiable tail as
+        # before. flash_warmup_outer=0 (default) reproduces Step 3 exactly.
+        if flash_warmup_outer > 0:
+            flash_result = bubble_point_solve_learned_tbptt(
+                model.eos, proxy, T_abs, x, h_1, h_2, k_12, Tc1, Tc2, Vc1, Vc2, is_pure_t,
+                P_init=P_init, y_init=y, n_outer_warmup=flash_warmup_outer,
+                n_grad_outer=flash_n_outer, n_newton_steps=flash_n_newton,
+            )
+        else:
+            flash_result = bubble_point_solve_learned_differentiable(
+                model.eos, proxy, T_abs, x, h_1, h_2, k_12, Tc1, Tc2, Vc1, Vc2, is_pure_t,
+                P_init=P_init, y_init=y, n_outer=flash_n_outer, n_newton_steps=flash_n_newton,
+            )
+        flash_P_residual = (flash_result["P"] - P_exp) / Pc_mix_x
+        flash_P_loss = torch.nn.functional.huber_loss(flash_P_residual, torch.zeros_like(flash_P_residual), delta=1.0)
+        flash_y_residual = flash_result["y"][:, 0:1] - y[:, 0:1]
+        flash_y_loss = torch.nn.functional.huber_loss(flash_y_residual, torch.zeros_like(flash_y_residual), delta=1.0)
+        flash_loss = w_flash * (flash_P_loss + flash_y_loss)
+    else:
+        flash_loss = torch.zeros((), device=device)
 
     # P_bubble_loss uses Huber (smooth L1), not raw MSE - FOUND (2026-07-10,
     # Milestone 5 first production run, see decisions.log): a handful of
@@ -297,6 +403,7 @@ def stage2_loss(model: ModelBundle, proxy: DirectVolumeProxy, batch: dict, bg_ba
     isofugacity_loss = masked_isofugacity_loss(out_L["ln_phi"], out_V["ln_phi"], x, y)
     stability_loss = background_stability_loss(model, bg_batch, device, w_stab=1.0)
     branch_loss = liquid_branch_density_loss(v_r_L1, v_r_threshold=v_r_threshold, w_branch=w_branch)
+    separation_loss = branch_separation_loss(v_r_L1, v_r_V1, min_log_sep=min_log_sep, w_separation=w_separation)
     # Applied directly to the RAW proxy guess v_r_L0, not only the
     # post-Newton v_r_L1 - the 2026-07-17 investigation found the
     # bifurcation already present at v_r_L0 (median ratio 19.78) and
@@ -351,12 +458,13 @@ def stage2_loss(model: ModelBundle, proxy: DirectVolumeProxy, batch: dict, bg_ba
 
     total = (w_P * P_bubble_loss + w_phi * isofugacity_loss + w_stab * stability_loss
              + branch_loss + branch_proxy_loss + branch_vapor_loss + branch_vapor_proxy_loss
-             + order_loss + anchor_loss)
+             + order_loss + anchor_loss + separation_loss + flash_loss)
     breakdown = {"P_bubble": P_bubble_loss.item(), "isofugacity": isofugacity_loss.item(),
                  "stability": stability_loss.item(), "branch": branch_loss.item(),
                  "branch_proxy": branch_proxy_loss.item(),
                  "branch_vapor": branch_vapor_loss.item(), "branch_vapor_proxy": branch_vapor_proxy_loss.item(),
-                 "order": order_loss.item(), "anchor": anchor_loss.item(), "total": total.item()}
+                 "order": order_loss.item(), "anchor": anchor_loss.item(),
+                 "separation": separation_loss.item(), "flash": flash_loss.item(), "total": total.item()}
     return total, breakdown
 
 
@@ -365,7 +473,10 @@ def train_stage2_epoch(model, proxy, dataloader, bg_loader, trainable_params, op
                         w_branch_proxy: float = 0.0, w_anchor: float = 0.0,
                         w_branch_vapor: float = 0.0, w_branch_vapor_proxy: float = 0.0,
                         w_order: float = 0.0, delta_v: float = 1.5,
-                        ref_model=None, ref_proxy=None) -> dict:
+                        ref_model=None, ref_proxy=None, newton_steps_train: int = 1,
+                        w_separation: float = 0.0, min_log_sep: float = 1.0,
+                        w_flash: float = 0.0, flash_n_outer: int = 5, flash_n_newton: int = 3,
+                        flash_start_log_range: float = 0.0, flash_warmup_outer: int = 0) -> dict:
     """Returns the per-epoch MEDIAN of each batch's loss breakdown, not
     the mean - same rationale and same 2026-07-18 fix as
     train_stage1.py's train_stage1_epoch (see losses.py's module
@@ -377,7 +488,7 @@ def train_stage2_epoch(model, proxy, dataloader, bg_loader, trainable_params, op
     model.train()
     per_batch = {"P_bubble": [], "isofugacity": [], "stability": [], "branch": [],
                  "branch_proxy": [], "branch_vapor": [], "branch_vapor_proxy": [], "order": [],
-                 "anchor": [], "total": []}
+                 "anchor": [], "separation": [], "flash": [], "total": []}
     bg_iter = itertools.cycle(bg_loader)
     for batch in dataloader:
         bg_batch = next(bg_iter)
@@ -386,7 +497,11 @@ def train_stage2_epoch(model, proxy, dataloader, bg_loader, trainable_params, op
                                        v_r_threshold=v_r_threshold, w_branch_proxy=w_branch_proxy,
                                        w_branch_vapor=w_branch_vapor, w_branch_vapor_proxy=w_branch_vapor_proxy,
                                        w_order=w_order, delta_v=delta_v,
-                                       w_anchor=w_anchor, ref_model=ref_model, ref_proxy=ref_proxy)
+                                       w_anchor=w_anchor, ref_model=ref_model, ref_proxy=ref_proxy,
+                                       newton_steps_train=newton_steps_train,
+                                       w_separation=w_separation, min_log_sep=min_log_sep,
+                                       w_flash=w_flash, flash_n_outer=flash_n_outer, flash_n_newton=flash_n_newton,
+                                       flash_start_log_range=flash_start_log_range, flash_warmup_outer=flash_warmup_outer)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable_params, max_norm=1.0)
         optimizer.step()
@@ -400,11 +515,14 @@ def evaluate_stage2(model, proxy, dataloader, bg_loader, device,
                      w_branch_proxy: float = 0.0, w_anchor: float = 0.0,
                      w_branch_vapor: float = 0.0, w_branch_vapor_proxy: float = 0.0,
                      w_order: float = 0.0, delta_v: float = 1.5,
-                     ref_model=None, ref_proxy=None) -> dict:
+                     ref_model=None, ref_proxy=None, newton_steps_train: int = 1,
+                     w_separation: float = 0.0, min_log_sep: float = 1.0,
+                     w_flash: float = 0.0, flash_n_outer: int = 5, flash_n_newton: int = 3,
+                        flash_start_log_range: float = 0.0, flash_warmup_outer: int = 0) -> dict:
     model.eval()
     totals = {"P_bubble": 0.0, "isofugacity": 0.0, "stability": 0.0, "branch": 0.0,
               "branch_proxy": 0.0, "branch_vapor": 0.0, "branch_vapor_proxy": 0.0,
-              "order": 0.0, "anchor": 0.0, "total": 0.0}
+              "order": 0.0, "anchor": 0.0, "separation": 0.0, "flash": 0.0, "total": 0.0}
     n_batches = 0
     bg_iter = itertools.cycle(bg_loader)
     for batch in dataloader:
@@ -413,7 +531,11 @@ def evaluate_stage2(model, proxy, dataloader, bg_loader, device,
                                     v_r_threshold=v_r_threshold, w_branch_proxy=w_branch_proxy,
                                     w_branch_vapor=w_branch_vapor, w_branch_vapor_proxy=w_branch_vapor_proxy,
                                     w_order=w_order, delta_v=delta_v,
-                                    w_anchor=w_anchor, ref_model=ref_model, ref_proxy=ref_proxy)
+                                    w_anchor=w_anchor, ref_model=ref_model, ref_proxy=ref_proxy,
+                                    newton_steps_train=newton_steps_train,
+                                    w_separation=w_separation, min_log_sep=min_log_sep,
+                                    w_flash=w_flash, flash_n_outer=flash_n_outer, flash_n_newton=flash_n_newton,
+                                       flash_start_log_range=flash_start_log_range, flash_warmup_outer=flash_warmup_outer)
         for k in totals:
             totals[k] += breakdown[k]
         n_batches += 1
@@ -437,10 +559,39 @@ def main(smoke_test: bool = False) -> int:
                          choices=["isofugacity", "P_bubble", "total"])
     parser.add_argument("--w-anchor", type=float, default=0.0, dest="w_anchor")
     parser.add_argument("--anchor-checkpoint", type=str, default=None, dest="anchor_checkpoint")
+    parser.add_argument("--w-separation", type=float, default=0.0, dest="w_separation",
+                         help="Weight on branch_separation_loss (FPE round-1 review response, Step 2): "
+                              "penalizes the liquid/vapor branch volumes for collapsing onto the same "
+                              "root, the mechanism behind both M2's trivial isofugacity residuals and "
+                              "the multi-start bubble-point solver's failure to converge consistently.")
+    parser.add_argument("--min-log-sep", type=float, default=1.0, dest="min_log_sep")
+    parser.add_argument("--w-flash", type=float, default=0.0, dest="w_flash",
+                         help="Weight on the genuine differentiable bubble-point flash-consistency "
+                              "loss (FPE round-1 review response, Step 3): trains the model against "
+                              "the actual (bounded) equilibrium SEARCH it is evaluated with, instead "
+                              "of only ever being scored at a privately-given volume. 0.0 (default) "
+                              "disables it and reproduces prior behavior exactly.")
+    parser.add_argument("--flash-n-outer", type=int, default=5, dest="flash_n_outer")
+    parser.add_argument("--flash-n-newton", type=int, default=3, dest="flash_n_newton")
+    parser.add_argument("--flash-start-log-range", type=float, default=0.0, dest="flash_start_log_range",
+                         help="If > 0, the flash loss's starting pressure is sampled log-uniformly "
+                              "within +/- this many orders of magnitude of P_exp each step, instead "
+                              "of always starting exactly at P_exp - trains robustness to starting "
+                              "point directly. 0.0 (default) reproduces the fixed-P_exp behavior.")
+    parser.add_argument("--flash-warmup-outer", type=int, default=0, dest="flash_warmup_outer",
+                         help="Truncated-BPTT (Step 4): if > 0, runs this many EXTRA outer "
+                              "bubble-point iterations under torch.no_grad() before the "
+                              "flash_n_outer differentiable tail, so the differentiable part starts "
+                              "from a point much closer to actual (eval-depth) convergence instead "
+                              "of from P_exp directly. 0 (default) reproduces Step 3 exactly.")
     parser.add_argument("--w-branch-vapor", type=float, default=0.0, dest="w_branch_vapor")
     parser.add_argument("--w-branch-vapor-proxy", type=float, default=0.0, dest="w_branch_vapor_proxy")
     parser.add_argument("--w-order", type=float, default=0.0, dest="w_order")
     parser.add_argument("--delta-v", type=float, default=1.5, dest="delta_v")
+    parser.add_argument("--newton-steps-train", type=int, default=1, dest="newton_steps_train",
+                         help="Number of Newton correction steps used DURING training (default 1, the "
+                              "original design). Passing 10 matches the fixed K=10 used at evaluation "
+                              "(peer_review_report.md point 2.9).")
     parser.add_argument("--smoke-test", action="store_true")
     args, _ = parser.parse_known_args()
     smoke_test = smoke_test or args.smoke_test
@@ -452,9 +603,22 @@ def main(smoke_test: bool = False) -> int:
     print(f"[train_stage2] Loaded {len(dataset)} experimental points "
           f"({dataset.is_pure.sum()} pure + {(~dataset.is_pure).sum()} binary)", file=sys.stderr)
 
-    n_val = max(int(0.1 * len(dataset)), 1)
-    n_train = len(dataset) - n_val
-    train_set, val_set = random_split(dataset, [n_train, n_val],
+    # DATA-LEAKAGE FIX (2026-07-27, see held_out_split.py and decisions.log):
+    # a fixed 179-point test split (held_out_split.py, stratified per fluid)
+    # is excluded here BEFORE the train/val split below, and is never seen
+    # by this script in any form - not a gradient update, not the internal
+    # val_loader used for checkpoint selection. Every evaluation script
+    # (benchmark_pareto.py, make_diagnostic_figures.py, etc.) now scores
+    # exclusively on that same held-out set, so no reported accuracy number
+    # can be measured on a point this training loop has touched.
+    split = load_or_build_split()
+    train_val_pool = torch.utils.data.Subset(dataset, split["train_val_idx"])
+    print(f"[train_stage2] held-out test split: {split['n_test']} points excluded from ALL Stage 2 "
+          f"training/validation ({split['n_train_val']} remain for train+val)", file=sys.stderr)
+
+    n_val = max(int(0.1 * len(train_val_pool)), 1)
+    n_train = len(train_val_pool) - n_val
+    train_set, val_set = random_split(train_val_pool, [n_train, n_val],
                                        generator=torch.Generator().manual_seed(args.seed))
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True, collate_fn=collate_experimental)
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, collate_fn=collate_experimental)
@@ -527,14 +691,26 @@ def main(smoke_test: bool = False) -> int:
                                             w_branch_vapor=args.w_branch_vapor,
                                             w_branch_vapor_proxy=args.w_branch_vapor_proxy,
                                             w_order=args.w_order, delta_v=args.delta_v,
-                                            w_anchor=args.w_anchor, ref_model=ref_model, ref_proxy=ref_proxy)
+                                            w_anchor=args.w_anchor, ref_model=ref_model, ref_proxy=ref_proxy,
+                                            newton_steps_train=args.newton_steps_train,
+                                            w_separation=args.w_separation, min_log_sep=args.min_log_sep,
+                                            w_flash=args.w_flash, flash_n_outer=args.flash_n_outer,
+                                            flash_n_newton=args.flash_n_newton,
+                                            flash_start_log_range=args.flash_start_log_range,
+                                            flash_warmup_outer=args.flash_warmup_outer)
         val_metrics = evaluate_stage2(model, proxy, val_loader, val_bg_loader, device,
                                        w_P=args.w_P, w_branch=args.w_branch,
                                        v_r_threshold=args.v_r_threshold, w_branch_proxy=args.w_branch_proxy,
                                        w_branch_vapor=args.w_branch_vapor,
                                        w_branch_vapor_proxy=args.w_branch_vapor_proxy,
                                        w_order=args.w_order, delta_v=args.delta_v,
-                                       w_anchor=args.w_anchor, ref_model=ref_model, ref_proxy=ref_proxy)
+                                       w_anchor=args.w_anchor, ref_model=ref_model, ref_proxy=ref_proxy,
+                                       newton_steps_train=args.newton_steps_train,
+                                       w_separation=args.w_separation, min_log_sep=args.min_log_sep,
+                                       w_flash=args.w_flash, flash_n_outer=args.flash_n_outer,
+                                       flash_n_newton=args.flash_n_newton,
+                                       flash_start_log_range=args.flash_start_log_range,
+                                       flash_warmup_outer=args.flash_warmup_outer)
         print(f"[train_stage2] epoch {epoch+1}/{args.epochs} "
               f"train_loss={train_metrics['total']:.6e} val_loss={val_metrics['total']:.6e} "
               f"val_P_bubble={val_metrics['P_bubble']:.6e} val_isofugacity={val_metrics['isofugacity']:.6e} "
@@ -543,6 +719,8 @@ def main(smoke_test: bool = False) -> int:
               f"val_branch_vapor_proxy={val_metrics['branch_vapor_proxy']:.6e} "
               f"val_order={val_metrics['order']:.6e} "
               f"val_anchor={val_metrics['anchor']:.6e} "
+              f"val_separation={val_metrics['separation']:.6e} "
+              f"val_flash={val_metrics['flash']:.6e} "
               f"val_stability={val_metrics['stability']:.6e} ({time.time()-t0:.1f}s)", file=sys.stderr)
 
         select_metric = val_metrics[args.select_by]

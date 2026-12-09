@@ -162,15 +162,42 @@ def solve_cubic_volume_roots_classical(T: torch.Tensor, P: torch.Tensor, z: torc
     Z2_3 = 2 * sqrtQ * torch.cos((theta + 2 * torch.pi) / 3.0) - c2 / 3.0
     Z3_3 = 2 * sqrtQ * torch.cos((theta + 4 * torch.pi) / 3.0) - c2 / 3.0
     Z_stack = torch.stack([Z1_3, Z2_3, Z3_3], dim=1)  # (batch, 3, 1)
-    Z_min_3 = Z_stack.min(dim=1).values
-    Z_max_3 = Z_stack.max(dim=1).values
+    # FIXED (2026-10-17, FPE round-1 review response, Reviewer 2 M3): the
+    # previous version took Z_stack.min()/.max() over ALL THREE algebraic
+    # roots unconditionally, including roots below the co-volume B (i.e.
+    # v < b_mix, physically impossible - a cubic EoS always has B as an
+    # asymptote, and a root on the wrong side of it is a mathematical
+    # artifact of Cardano's formula, not a candidate physical state).
+    # Discarding sub-co-volume roots before selecting the liquid/vapor
+    # assignment, and choosing the smallest/largest root AMONG THE VALID
+    # ONES, is standard practice for any cubic-EoS implementation; the
+    # reviewer correctly identified that skipping this step was a defect
+    # of this baseline's code, not of the classical approach it represents,
+    # and that it was the actual cause of the previously-reported 7.31%
+    # near-critical "unphysical" rate (benchmark_convergence.py simply
+    # flags any returned v <= b_mix as unphysical - which the old code
+    # could itself produce by selecting an invalid root).
+    B_bc = B.unsqueeze(1)  # (batch, 1, 1), broadcasts against Z_stack's root axis
+    valid_root = Z_stack > B_bc
+    n_valid = valid_root.sum(dim=1)  # (batch, 1)
+    Z_for_min = torch.where(valid_root, Z_stack, torch.full_like(Z_stack, float("inf")))
+    Z_for_max = torch.where(valid_root, Z_stack, torch.full_like(Z_stack, float("-inf")))
+    has_valid = n_valid >= 1
+    Z_min_raw, Z_max_raw = Z_for_min.min(dim=1).values, Z_for_max.max(dim=1).values
+    Z_min_3 = torch.where(has_valid, Z_min_raw, torch.full_like(Z_min_raw, float("nan")))
+    Z_max_3 = torch.where(has_valid, Z_max_raw, torch.full_like(Z_max_raw, float("nan")))
 
     # --- one-real-root branch (safe: disc clamped >=0 before sqrt) ---
     disc_safe = torch.clamp(disc, min=0.0)
     sqrt_disc = torch.sqrt(disc_safe)
     S = _cbrt(R_term + sqrt_disc)
     Tt = _cbrt(R_term - sqrt_disc)
-    Z_single = (S + Tt) - c2 / 3.0
+    Z_single_raw = (S + Tt) - c2 / 3.0
+    # same validity check applies to the single-root branch: a lone root
+    # below the co-volume is still unphysical and should surface as NaN
+    # (caught by the downstream unphysical-rate check) rather than be
+    # silently returned as if it were a valid state.
+    Z_single = torch.where(Z_single_raw > B, Z_single_raw, torch.full_like(Z_single_raw, float("nan")))
 
     Z_L = torch.where(three_real_mask, Z_min_3, Z_single)
     Z_V = torch.where(three_real_mask, Z_max_3, Z_single)

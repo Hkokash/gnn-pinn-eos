@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "06-review" / "figure-alternatives"
 
@@ -34,7 +35,7 @@ FLUID_MARKERS = {"cyclopentane": "o", "neopentane": "s", "n-octane": "^", "1-hex
 
 def load():
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dataset = ExperimentalVLEDataset()
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
     loader = DataLoader(dataset, batch_size=64, shuffle=False, collate_fn=collate_experimental)
     ensemble = EnsembleNeuralEoS().to(device)
     fluid_all, P_exp_all, P_hat_all = [], [], []

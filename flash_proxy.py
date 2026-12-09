@@ -93,6 +93,43 @@ def solve_volume_1step(eos_model, T_r: torch.Tensor, P_exp: torch.Tensor, z: tor
     return v_r_1
 
 
+def solve_volume_nstep_differentiable(eos_model, T_r: torch.Tensor, P_exp: torch.Tensor, z: torch.Tensor,
+                                       h_1: torch.Tensor, h_2: torch.Tensor, k_12: torch.Tensor,
+                                       T_c_mix: torch.Tensor, v_c_mix: torch.Tensor, v_r_0: torch.Tensor,
+                                       n_steps: int = 1) -> torch.Tensor:
+    """Training-time counterpart to solve_volume_nstep, added
+    2026-07-27 in response to peer_review_report.md point 2.9: Stage 2
+    training previously used exactly one Newton step
+    (solve_volume_1step) while evaluation used a fixed K=10
+    (solve_volume_nstep), so the isofugacity/P_bubble loss was optimized
+    against an off-equilibrium, less-converged volume than the one
+    every reported accuracy number is actually measured at. This
+    function lets Stage 2 training use the SAME number of correction
+    steps as evaluation.
+
+    Deliberately does NOT detach between steps (unlike
+    solve_volume_nstep, which must detach to bound eval-time memory at
+    batch sizes up to 100,000): Stage 2's batch size is 128, so
+    retaining the graph across a handful of steps is cheap, and an
+    undetached chain is exactly what's needed for the loss gradient to
+    reach the proxy's parameters through every step, not just the last
+    one - severing that chain (as plain detach-between-steps would)
+    would silently stop training the proxy through the correction
+    process at all.
+
+    Also deliberately omits solve_volume_nstep's monotone-decrease
+    safeguard (the per-point argmin-over-iterations selection): that
+    safeguard is a non-differentiable, evaluation-only device for
+    picking the best of several already-computed iterates, with no
+    natural differentiable analogue, and Stage 2's Huber loss + global
+    gradient-norm clipping already exist to bound the influence of any
+    single outlier point during training."""
+    v_r = v_r_0
+    for _ in range(n_steps):
+        v_r = solve_volume_1step(eos_model, T_r, P_exp, z, h_1, h_2, k_12, T_c_mix, v_c_mix, v_r)
+    return v_r
+
+
 def solve_volume_nstep(eos_model, T_r: torch.Tensor, P_exp: torch.Tensor, z: torch.Tensor,
                         h_1: torch.Tensor, h_2: torch.Tensor, k_12: torch.Tensor,
                         T_c_mix: torch.Tensor, v_c_mix: torch.Tensor, v_r_0: torch.Tensor,

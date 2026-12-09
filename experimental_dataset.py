@@ -104,6 +104,7 @@ class ExperimentalVLEDataset(Dataset):
         # takes per-component critical properties and re-mixes them
         # itself rather than consuming an already-mixed pseudocritical.
         self.Tc1, self.Tc2 = Tc1, Tc2
+        self.Vc1, self.Vc2 = Vc1, Vc2
         self.Pc1, self.Pc2 = Pc1, Pc2
         self.omega1, self.omega2 = omega1, omega2
 
@@ -126,6 +127,29 @@ class ExperimentalVLEDataset(Dataset):
         unique_fluids = set(self.fluid_1.tolist()) | set(f for f in self.fluid_2.tolist() if f != "")
         self._graph_cache = {label: molecule_to_graph(self.fluid_meta[label]["smiles"]) for label in unique_fluids}
 
+    _ARRAY_FIELDS = ("fluid_1", "fluid_2", "is_pure", "T", "P", "x1", "y1",
+                      "Tc1", "Tc2", "Vc1", "Vc2", "Pc1", "Pc2", "omega1", "omega2",
+                      "Pc_mix_x", "T_r_L", "T_r_V", "Vc_mix_x", "Vc_mix_y", "Tc_mix_x", "Tc_mix_y")
+
+    def restrict_to_indices(self, idx: "list[int] | np.ndarray") -> "ExperimentalVLEDataset":
+        """Filters every per-point array down to `idx`, in that exact
+        order, so __getitem__ and every attribute array
+        (dataset.fluid_1, dataset.T, ...) stay mutually consistent -
+        added 2026-07-27 (peer_review_report.md point 2.1) so evaluation
+        scripts that manually track a running batch offset into
+        dataset.<array>[offset:offset+bsz] (assuming it lines up with
+        DataLoader(dataset, shuffle=False)'s iteration order) continue
+        to work unmodified against a held-out-only view: len(self)
+        after this call equals len(idx), and __getitem__(i) refers to
+        the same row DataLoader position i would have used, just
+        restricted to the given rows. Mutates and returns self rather
+        than constructing a second dataset object, so the (already
+        built) SMILES/graph cache is reused as-is."""
+        idx = np.asarray(idx)
+        for field in self._ARRAY_FIELDS:
+            setattr(self, field, getattr(self, field)[idx])
+        return self
+
     def __len__(self) -> int:
         return len(self.T)
 
@@ -145,6 +169,7 @@ class ExperimentalVLEDataset(Dataset):
             "x": torch.tensor([self.x1[idx], 1.0 - self.x1[idx]], dtype=torch.float32),
             "y": torch.tensor([self.y1[idx], 1.0 - self.y1[idx]], dtype=torch.float32),
             "Tc": torch.tensor([self.Tc1[idx], self.Tc2[idx]], dtype=torch.float32),
+            "Vc": torch.tensor([self.Vc1[idx], self.Vc2[idx]], dtype=torch.float32),
             "Pc": torch.tensor([self.Pc1[idx], self.Pc2[idx]], dtype=torch.float32),
             "omega": torch.tensor([self.omega1[idx], self.omega2[idx]], dtype=torch.float32),
             "g1": g1, "g2": g2,
@@ -156,7 +181,7 @@ def collate_experimental(batch_list: list[dict]) -> dict:
     g2_list = [b["g2"] for b in batch_list]
     out = {k: torch.stack([b[k] for b in batch_list]) for k in
            ("T_r_L", "T_r_V", "T_c_mix_x", "T_c_mix_y", "v_c_mix_x", "v_c_mix_y",
-            "Pc_mix_x", "P_exp", "x", "y", "Tc", "Pc", "omega")}
+            "Pc_mix_x", "P_exp", "x", "y", "Tc", "Vc", "Pc", "omega")}
     out["batch_g1"] = Batch.from_data_list(g1_list)
     out["batch_g2"] = Batch.from_data_list(g2_list)
     return out

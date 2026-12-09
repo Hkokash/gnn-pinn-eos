@@ -1,16 +1,27 @@
 # gnn-pinn-eos
 
-Code accompanying the manuscript *"A Structurally Generalizable
-Graph-Neural Equation of State for Bounded-Step Multi-Component Phase
-Equilibrium"* (Kokash, Bany-Ata, Baqain, Shakoor), submitted to *Fluid
-Phase Equilibria*.
+Code accompanying the manuscript *"A Graph-Neural, Physics-Informed
+Helmholtz Equation of State for Binary Vapor-Liquid Equilibrium:
+Non-Circular Evaluation and Failure Diagnosis"* (Kokash, Bany-Ata, Baqain,
+Shakoor), *Fluid Phase Equilibria* (revision 2, release v2.0.0).
 
 A GNN + Graph-Structured Mixing Layer + physics-informed neural network
-predicts a single residual Helmholtz potential (pressure, compressibility,
-and fugacity follow by automatic differentiation, guaranteeing exact
-thermodynamic consistency by construction), paired with a Direct Flash
-Proxy and a bounded-step Newton correction that replaces classical
-successive substitution's variable-length iteration.
+predicts a single residual Helmholtz potential; pressure, compressibility
+and fugacity follow by automatic differentiation, so each trained model is
+exactly Maxwell-consistent (an ensemble mean is not). Accuracy is evaluated
+with a genuine bubble-point flash (`real_flash_solver.py`) and compared with
+Peng-Robinson under the identical algorithm (`classical_flash_reference.py`).
+Release v1.0.0 corresponds to the original submission; its pressure-targeted
+evaluation is circular and is superseded.
+
+## Environment
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu128   # GPU build used here
+pip install -r requirements.txt        # minimum versions
+# or, for the exact versions used for every reported number:
+pip install -r requirements-lock.txt
+```
 
 ## Pipeline overview
 
@@ -23,8 +34,8 @@ successive substitution's variable-length iteration.
 3. **Direct Flash Proxy** (`flash_proxy.py`, `train_flash_proxy.py`) —
    initial volume guess network, refined by a bounded Newton correction.
 4. **Stage 2 fine-tuning** (`train_stage2.py`) — fine-tunes on the real
-   900-point NIST WebBook/ThermoML experimental set for 8 held-out
-   compounds (`experimental_dataset.py`).
+   900-point NIST WebBook/ThermoML experimental set (data exist for 5 of the 8 held-out
+   compounds; `experimental_dataset.py`).
 5. **Deep ensemble** (`train_ensemble.py`) — K=5 independently
    pretrained + fine-tuned members for epistemic uncertainty.
 6. **Evaluation and benchmarking** — `ensemble_evaluator.py`,
@@ -42,10 +53,15 @@ python train_stage1.py                 # Stage 1 synthetic pretraining
 python train_flash_proxy.py            # Direct Flash Proxy
 python train_stage2.py                 # Stage 2 experimental fine-tuning
 python train_ensemble.py               # K=5 ensemble (seeds 101-105 by default)
-python benchmark_pareto.py             # isofugacity residual, all methods
-python benchmark_convergence.py        # near-critical robustness
-python compute_branch_bifurcation.py   # liquid/vapor branch bifurcation
-python run_multiseed_reproducibility.py  # 4-seed reproducibility check
+python held_out_split.py               # fixed 699/201 train-val/test split
+python validate_real_flash_solver.py   # checks of the bubble-point flash
+python run_real_flash_on_heldout.py    # model accuracy, genuine flash (Table 2)
+python classical_flash_reference.py    # Peng-Robinson k_ij=0 / fitted k_ij (Table 2)
+python consistency_and_calibration.py  # Gibbs-Duhem and calibration (Sec. 4.6)
+python diagnostic_A_isotherm_topography.py   # Fig. 3
+python diagnostic_B_fugacity_crossing.py     # Fig. 4
+python benchmark_convergence.py        # robustness / throughput (Table 5)
+python run_round2_replicates.py        # three from-scratch replicate ensembles (Sec. 4.3)
 ```
 
 Each script accepts `--help` for its full CLI (seeds, checkpoint paths,

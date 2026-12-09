@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 from losses import masked_isofugacity_loss  # noqa: E402
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "03-computation" / "results"
@@ -29,7 +30,9 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "03-computation" / "results"
 
 def main() -> int:
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dataset = ExperimentalVLEDataset()
+    # DATA-LEAKAGE FIX (peer_review_report.md 2.1): evaluate only on the
+    # fixed, held-out test split - see held_out_split.py.
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
     loader = DataLoader(dataset, batch_size=64, shuffle=False, collate_fn=collate_experimental)
     ensemble = EnsembleNeuralEoS().to(device)
     print(f"[per-fluid] loaded K={ensemble.K} ensemble", file=sys.stderr)

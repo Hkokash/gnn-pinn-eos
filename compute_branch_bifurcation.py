@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import ENSEMBLE_DIR, EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
 from flash_proxy import solve_volume_1step  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 
 RATIO_THRESHOLD = 2.0
 
@@ -92,7 +93,9 @@ def main() -> int:
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dataset = ExperimentalVLEDataset()
+    # DATA-LEAKAGE FIX (peer_review_report.md 2.1): evaluate only on the
+    # fixed, held-out test split - see held_out_split.py.
+    dataset = restrict_dataset_to_test(ExperimentalVLEDataset())
     loader = DataLoader(dataset, batch_size=64, shuffle=False, collate_fn=collate_experimental)
     ensemble = EnsembleNeuralEoS(ensemble_dir=Path(args.ensemble_dir)).to(device)
     print(f"[branch_bifurcation] loaded K={ensemble.K} ensemble from {args.ensemble_dir}", file=sys.stderr)

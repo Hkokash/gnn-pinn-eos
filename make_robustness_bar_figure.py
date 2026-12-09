@@ -54,11 +54,11 @@ def main() -> int:
     ax.bar(x - width / 2, unphys_mean, width, yerr=unphys_std, capsize=3,
            color=COLOR_UNPHYS, label="Unphysical-prediction rate")
     ax.bar(x + width / 2, miss5_mean, width, yerr=miss5_std, capsize=3,
-           color=COLOR_MISS5, label="Residual $>$5\\% (of well-formed predictions)")
+           color=COLOR_MISS5, label="Residual $>$5% (of well-formed predictions)")
 
     ax.set_xticks(x)
     ax.set_xticklabels(methods, fontsize=11)
-    ax.set_ylabel("Rate (\\%)", fontsize=14)
+    ax.set_ylabel("Rate (%)", fontsize=14)
     ax.tick_params(axis="y", labelsize=12)
     # Y-axis scaled to the real data range (with headroom), not a fixed
     # 0-100% - the real values here never exceed ~20%, so a 0-100 axis

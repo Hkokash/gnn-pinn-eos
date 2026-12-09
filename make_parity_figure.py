@@ -44,6 +44,7 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ensemble_evaluator import EnsembleNeuralEoS  # noqa: E402
 from experimental_dataset import ExperimentalVLEDataset, collate_experimental  # noqa: E402
+from held_out_split import restrict_dataset_to_test  # noqa: E402
 
 OUT_DIR = Path(__file__).resolve().parents[2] / "05-manuscript" / "figures"
 STRAT_CSV = Path(__file__).resolve().parents[2] / "03-computation" / "results" / "pressure_stratification.csv"
