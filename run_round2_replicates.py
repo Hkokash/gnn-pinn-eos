@@ -13,6 +13,9 @@ MODELS = SRC.parents[1] / "03-computation" / "models"
 for base in (201, 301, 401):
     out = f"ensemble_rep{base}"
     t0 = time.time()
+    if (RESULTS / f"real_flash_heldout_rep{base}.csv").exists():  # resume support
+        print(f"[rep] {out} already evaluated -> skipping", flush=True)
+        continue
     print(f"[rep] training {out}", flush=True)
     subprocess.run([sys.executable, str(SRC / "train_ensemble.py"),
                     "--seed-base", str(base), "--output-dir", out], check=True, cwd=str(SRC))

@@ -94,6 +94,13 @@ def run_member(k: int, seed: int, device: str, ensemble_dir: Path = ENSEMBLE_DIR
                 w_order: float = 0.0, delta_v: float = 1.5) -> Path:
     t_member_start = time.time()
     print(f"\n[train_ensemble] ===== member {k} (seed={seed}) =====", file=sys.stderr)
+    done_ckpt = ensemble_dir / f"member_{k}.pt"
+    # Resume support: completed members are not retrained. Stage 2 writes member_{k}.pt
+    # during training, and the _stage1 file is deleted only after Stage 2 completes, so
+    # a leftover _stage1 file means the member was interrupted and must be retrained.
+    if done_ckpt.exists() and not (ensemble_dir / f"_member_{k}_stage1.pt").exists():
+        print(f"[train_ensemble] member {k} already done -> skipping ({done_ckpt})", file=sys.stderr)
+        return done_ckpt
 
     full_dataset = SyntheticPRDataset()
     member_subset = bootstrap_fluid_subset(full_dataset, seed=seed)

@@ -60,9 +60,19 @@ python classical_flash_reference.py    # Peng-Robinson k_ij=0 / fitted k_ij (Tab
 python consistency_and_calibration.py  # Gibbs-Duhem and calibration (Sec. 4.6)
 python diagnostic_A_isotherm_topography.py   # Fig. 3
 python diagnostic_B_fugacity_crossing.py     # Fig. 4
-python benchmark_convergence.py        # robustness / throughput (Table 5)
+python benchmark_convergence.py        # robustness / throughput (Table 6)
 python run_round2_replicates.py        # three from-scratch replicate ensembles (Sec. 4.3)
+python summarize_replicates.py         # run-to-run variability (Table 3)
 ```
+
+Not every random step is seeded (the flash-proxy initialization and the
+data shuffling after Stage 1 are not), so retraining with the same seeds
+gives a statistically equivalent model, not an identical one. Across four
+ensembles the warm-start median pressure error ranges from 50.7% to 59.7%.
+
+`train_ensemble.py` and `run_round2_replicates.py` can be interrupted and
+restarted: finished members and evaluated ensembles are skipped. Delete the
+corresponding files to force retraining.
 
 Each script accepts `--help` for its full CLI (seeds, checkpoint paths,
 loss weights, etc.). `train_ensemble.py` and `train_stage2.py` expose
